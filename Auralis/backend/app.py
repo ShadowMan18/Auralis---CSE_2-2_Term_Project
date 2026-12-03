@@ -19,7 +19,7 @@ app = Flask(__name__)
 
 CORS(app, resources={
     r'/*': {
-        'origins': [f'{os.environ.get('FRONTEND_URL')}'],   
+        'origins': '*',   
         'methods': ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
         'allow_headers': ['Content-Type', 'Authorization'],
         'expose_headers': ['Content-Type', 'Authorization'],
