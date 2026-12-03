@@ -19,7 +19,7 @@ app = Flask(__name__)
 
 CORS(app, resources={
     r'/*': {
-        'origins': [f'http://localhost:{os.environ.get('FRONTEND_PORT') or 5000}'],   # change to deployed frontend url
+        'origins': [f'{os.environ.get('FRONTEND_URL')}'],   
         'methods': ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
         'allow_headers': ['Content-Type', 'Authorization'],
         'expose_headers': ['Content-Type', 'Authorization'],
@@ -31,7 +31,7 @@ app.config['JWT_SECRET_KEY'] = os.environ.get('JWT_SECRET')
 app.config['JWT_ACCESS_TOKEN_EXPIRES'] = int(os.environ.get('JWT_ACCESS_TOKEN_EXPIRES'))
 app.config['JWT_REFRESH_TOKEN_EXPIRES'] = int(os.environ.get('JWT_REFRESH_TOKEN_EXPIRES'))
 app.config['JWT_TOKEN_LOCATION'] = ['headers', 'cookies']
-# app.config['JWT_COOKIE_SECURE'] = True          # add it only for deployment     
+app.config['JWT_COOKIE_SECURE'] = True              
 app.config['JWT_COOKIE_CSRF_PROTECT'] = True
 jwt = JWTManager(app)
 
