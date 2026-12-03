@@ -19,7 +19,7 @@ app = Flask(__name__)
 
 CORS(app, resources={
     r'/*': {
-        'origins': '*',   
+        'origins': os.environ.get('FRONTEND_URLS', '').split(','),   
         'methods': ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
         'allow_headers': ['Content-Type', 'Authorization'],
         'expose_headers': ['Content-Type', 'Authorization'],
@@ -30,9 +30,10 @@ CORS(app, resources={
 app.config['JWT_SECRET_KEY'] = os.environ.get('JWT_SECRET')
 app.config['JWT_ACCESS_TOKEN_EXPIRES'] = int(os.environ.get('JWT_ACCESS_TOKEN_EXPIRES'))
 app.config['JWT_REFRESH_TOKEN_EXPIRES'] = int(os.environ.get('JWT_REFRESH_TOKEN_EXPIRES'))
-app.config['JWT_TOKEN_LOCATION'] = ['headers', 'cookies']
+app.config['JWT_TOKEN_LOCATION'] = ['headers']
 app.config['JWT_COOKIE_SECURE'] = True              
 app.config['JWT_COOKIE_CSRF_PROTECT'] = True
+app.config['JWT_COOKIE_SAMESITE'] = 'None'
 jwt = JWTManager(app)
 
 limiter.init_app(app)
@@ -59,6 +60,6 @@ def home():
 if __name__ == '__main__':
     app.run(
         host = '0.0.0.0', 
-        port = os.environ.get('BACKEND_PORT'), 
+        port = os.environ.get('PORT'), 
         debug = os.environ.get('DEBUG', 'false').lower() == 'true'
     )
