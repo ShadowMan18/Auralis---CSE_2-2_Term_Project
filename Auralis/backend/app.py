@@ -59,6 +59,11 @@ app.register_blueprint(auth.auth_bp)
 # app.register_blueprint(cloud.cloud_bp)
 app.register_blueprint(processor.processor_bp)
 
+@app.get('/health')
+@limiter.exempt
+def health():
+    return jsonify({'status': 'ok'}), 200
+
 @app.route('/')
 def home():
     return jsonify({'message': 'This is backend'})
