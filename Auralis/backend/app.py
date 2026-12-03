@@ -17,9 +17,15 @@ logging.basicConfig(
 
 app = Flask(__name__)
 
+origins = [
+    origin.strip()
+    for origin in os.environ.get('FRONTEND_URLS', '').split(',')
+    if origin.strip()
+]
+
 CORS(app, resources={
     r'/*': {
-        'origins': os.environ.get('FRONTEND_URLS', '').split(','),   
+        'origins': origins,   
         'methods': ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
         'allow_headers': ['Content-Type', 'Authorization'],
         'expose_headers': ['Content-Type', 'Authorization'],
