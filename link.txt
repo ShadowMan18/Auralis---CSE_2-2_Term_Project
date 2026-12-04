@@ -1,2 +1,0 @@
-frontend: https://auralis-4349.vercel.app
-backend: https://auralis-u2k7.onrender.com
