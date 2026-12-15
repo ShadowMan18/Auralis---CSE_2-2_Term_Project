@@ -77,3 +77,12 @@ def refresh_route():
     access_token = create_access_token(identity = identity)
     
     return jsonify({'token': access_token}), 200
+
+
+### admin_users_route ###
+@auth_bp.get('/api/admin/users')
+@jwt_required()
+def admin_users_route():
+    identity = get_jwt_identity()
+    result, status = auth.get_admin_users(identity)
+    return jsonify(result), status

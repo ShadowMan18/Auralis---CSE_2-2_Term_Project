@@ -1,4 +1,5 @@
 import { useNavigate } from 'react-router-dom';
+import { useAuth } from '@/context/AuthContext';
 import { Navbar } from '@/components/layout/Navbar';
 import { ForestVideoBackground } from '@/components/layout/ForestVideoBackground';
 import { Button } from '@/components/ui/button';
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 
 export function LearnMore() {
+  const { user } = useAuth();
   const navigate = useNavigate();
 
   return (
@@ -205,10 +207,10 @@ export function LearnMore() {
           <div className="pt-4 flex flex-wrap gap-4 items-center">
             <Button
               size="lg"
-              onClick={() => navigate('/dashboard')}
+              onClick={() => navigate(user ? (user.user_type === 'admin' ? '/admin/dashboard' : '/dashboard') : '/dashboard')}
               className="bg-emerald-500 hover:bg-emerald-400 text-emerald-950 font-bold px-8 shadow-lg shadow-emerald-500/20"
             >
-              Analyze Your Audio Now
+              {user?.user_type === 'admin' ? 'Go to Admin Console' : 'Analyze Your Audio Now'}
             </Button>
             <Button
               variant="outline"

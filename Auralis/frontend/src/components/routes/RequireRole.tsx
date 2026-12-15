@@ -5,6 +5,11 @@ export function RequireRole({ allowed }: { allowed: string[] }) {
     const { user } = useAuth();
     const hasAccess = user && allowed.includes(user.user_type);
 
-    if (!hasAccess) return <Navigate to='/unauthorized' replace />;
+    if (!hasAccess) {
+        if (user?.user_type === 'admin' && !allowed.includes('admin')) {
+            return <Navigate to='/admin/dashboard' replace />;
+        }
+        return <Navigate to='/unauthorized' replace />;
+    }
     return <Outlet />;
 }

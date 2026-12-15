@@ -6,7 +6,8 @@ import {
   AudioWaveform,
   Menu,
   X,
-  LogOut
+  LogOut,
+  ShieldCheck
 } from 'lucide-react';
 // Place your logo file at: src/assets/logo.png (matches the existing
 // "@/assets/..." alias already used for forestVideo in Home.tsx)
@@ -28,6 +29,10 @@ export function Navbar({ variant = 'transparent' }: NavbarProps) {
 
   const isActive = (path: string) => location.pathname === path;
   const isSolid = variant === 'solid';
+  const dashboardPath = user?.user_type === 'admin' ? '/admin/dashboard' : '/dashboard';
+  const isDashboardActive = user?.user_type === 'admin'
+    ? (isActive('/admin/dashboard') || isActive('/admin'))
+    : isActive('/dashboard');
 
   return (
     <header
@@ -75,13 +80,13 @@ export function Navbar({ variant = 'transparent' }: NavbarProps) {
           </Link>
           {user && (
             <Link
-              to="/dashboard"
-              className={`text-sm font-medium transition-colors duration-200 ${isActive('/dashboard')
+              to={dashboardPath}
+              className={`text-sm font-medium transition-colors duration-200 ${isDashboardActive
                   ? 'text-emerald-300'
                   : 'text-zinc-200 hover:text-white'
                 }`}
             >
-              Dashboard
+              {user.user_type === 'admin' ? 'Admin Console' : 'Dashboard'}
             </Link>
           )}
         </div>
@@ -100,14 +105,14 @@ export function Navbar({ variant = 'transparent' }: NavbarProps) {
               </button>
               <Button
                 size="sm"
-                onClick={() => navigate('/dashboard')}
+                onClick={() => navigate(dashboardPath)}
                 className={
                   isSolid
                     ? 'rounded-full px-6 py-5 bg-[#F5F1E7] hover:bg-white text-[#173C2A] font-semibold'
                     : 'rounded-full px-6 py-5 bg-emerald-400 hover:bg-emerald-300 text-emerald-950 font-semibold'
                 }
               >
-                Analyze Audio
+                {user.user_type === 'admin' ? 'Admin Portal' : 'Analyze Audio'}
               </Button>
             </>
           ) : (
@@ -168,11 +173,11 @@ export function Navbar({ variant = 'transparent' }: NavbarProps) {
           </Link>
           {user && (
             <Link
-              to="/dashboard"
+              to={dashboardPath}
               onClick={() => setMobileMenuOpen(false)}
               className="px-3 py-2 rounded-lg text-sm text-zinc-200 hover:bg-white/5"
             >
-              Dashboard
+              {user.user_type === 'admin' ? 'Admin Console' : 'Dashboard'}
             </Link>
           )}
 
@@ -183,7 +188,7 @@ export function Navbar({ variant = 'transparent' }: NavbarProps) {
                   size="sm"
                   onClick={() => {
                     setMobileMenuOpen(false);
-                    navigate('/dashboard');
+                    navigate(dashboardPath);
                   }}
                   className={
                     isSolid
@@ -191,8 +196,17 @@ export function Navbar({ variant = 'transparent' }: NavbarProps) {
                       : 'w-full rounded-full bg-emerald-400 hover:bg-emerald-300 text-emerald-950 font-semibold'
                   }
                 >
-                  <AudioWaveform className="w-4 h-4 mr-1.5" />
-                  Analyze Audio
+                  {user.user_type === 'admin' ? (
+                    <>
+                      <ShieldCheck className="w-4 h-4 mr-1.5" />
+                      Admin Portal
+                    </>
+                  ) : (
+                    <>
+                      <AudioWaveform className="w-4 h-4 mr-1.5" />
+                      Analyze Audio
+                    </>
+                  )}
                 </Button>
                 <button
                   onClick={() => {

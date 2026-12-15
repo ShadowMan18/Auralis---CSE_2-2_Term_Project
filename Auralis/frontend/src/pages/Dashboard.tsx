@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { Navigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { uploadSample, type UploadSampleResponse } from '@/services/api';
 import { Navbar } from '@/components/layout/Navbar';
@@ -54,6 +55,11 @@ function confidenceStyle(score: number) {
 
 export function Dashboard() {
   const { user } = useAuth();
+
+  if (user?.user_type === 'admin') {
+    return <Navigate to="/admin/dashboard" replace />;
+  }
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);

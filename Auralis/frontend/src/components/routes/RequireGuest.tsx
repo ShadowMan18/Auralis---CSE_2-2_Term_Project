@@ -6,6 +6,6 @@ export function RequireGuest() {
     const { user, loading } = useAuth();
 
     if (loading) return <Spinner />;
-    if (user) return <Navigate to='/dashboard' replace />;
+    if (user) return <Navigate to={user.user_type === 'admin' ? '/admin/dashboard' : '/dashboard'} replace />;
     return <Outlet />;
 }
