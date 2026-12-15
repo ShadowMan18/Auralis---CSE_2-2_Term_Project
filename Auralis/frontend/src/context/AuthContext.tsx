@@ -24,15 +24,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     useEffect(() => {
         const stored = localStorage.getItem('user');
-        if (stored) {
+        const token = localStorage.getItem('token');
+        if (stored && token) {
             try {
                 setUser(JSON.parse(stored));
             }
             catch {
-                localStorage.removeItem('user')
+                localStorage.removeItem('user');
+                localStorage.removeItem('token');
             }
+        } else if (stored && !token) {
+            localStorage.removeItem('user');
         }
         setLoading(false);
+
+        const handleAuthExpired = () => {
+            setUser(null);
+        };
+        window.addEventListener('auralis:auth-expired', handleAuthExpired);
+        return () => window.removeEventListener('auralis:auth-expired', handleAuthExpired);
     }, []);
 
     const login = (user: UserInfo, token: string) => {
@@ -50,7 +60,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (user) {
             const updated_user = { ...user, ...user_updates };
             setUser(updated_user);
-            localStorage.setItem('user', JSON.stringify('user'))
+            localStorage.setItem('user', JSON.stringify(updated_user))
         }
     }
 

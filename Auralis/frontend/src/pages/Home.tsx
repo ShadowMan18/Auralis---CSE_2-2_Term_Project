@@ -46,10 +46,10 @@ export function Home() {
             {user ? (
               <Button
                 size="lg"
-                onClick={() => navigate('/dashboard')}
+                onClick={() => navigate(user.user_type === 'admin' ? '/admin/dashboard' : '/dashboard')}
                 className="w-full sm:w-auto px-8 py-6 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-emerald-950 font-bold text-base shadow-xl shadow-emerald-500/25 transition-all duration-300 hover:scale-[1.02] flex items-center justify-center gap-2 cursor-pointer"
               >
-                Go to Dashboard
+                {user.user_type === 'admin' ? 'Go to Admin Console' : 'Go to Dashboard'}
                 <ArrowRight className="w-5 h-5" />
               </Button>
             ) : (
@@ -154,10 +154,10 @@ export function Home() {
           <div className="flex flex-wrap items-center justify-center gap-4 pt-2">
             <Button
               size="lg"
-              onClick={() => navigate(user ? '/dashboard' : '/auth/signup')}
+              onClick={() => navigate(user ? (user.user_type === 'admin' ? '/admin/dashboard' : '/dashboard') : '/auth/signup')}
               className="px-8 py-6 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-emerald-950 font-bold text-base shadow-xl shadow-emerald-500/30 transition-all hover:scale-[1.02] cursor-pointer"
             >
-              {user ? 'Enter Dashboard' : 'Create Free Account'}
+              {user ? (user.user_type === 'admin' ? 'Enter Admin Console' : 'Enter Dashboard') : 'Create Free Account'}
             </Button>
             <Button
               variant="outline"

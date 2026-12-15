@@ -78,9 +78,37 @@ def login(user_type, email, password):
             'user_id': result.user_id,
             'name': result.name,
             'profile_picture': result.profile_picture,
-            'token': access_token
+            'token': access_token,
+            '_refresh_token': refresh_token,
         }
 
-        set_refresh_cookies(jsonify(response), refresh_token)
-
         return response, 200
+
+
+### get_admin_users ###
+def get_admin_users(admin_id):
+    with get_db_connection() as db:
+        admin_user = db.get(User, int(admin_id))
+        if not admin_user or admin_user.user_type != 'admin':
+            return {'error': 'Forbidden: Administrator privileges required'}, 403
+
+        users = db.scalars(select(User).order_by(User.user_id.asc())).all()
+        user_list = [
+            {
+                'user_id': u.user_id,
+                'user_type': u.user_type,
+                'name': u.name,
+                'email': u.email,
+                'date_of_birth': u.date_of_birth.isoformat() if u.date_of_birth else None,
+                'profile_picture': u.profile_picture
+            }
+            for u in users
+        ]
+
+        stats = {
+            'total_users': len(user_list),
+            'admin_count': sum(1 for u in user_list if u['user_type'] == 'admin'),
+            'client_count': sum(1 for u in user_list if u['user_type'] == 'client')
+        }
+
+        return {'users': user_list, 'stats': stats}, 200

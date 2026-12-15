@@ -83,7 +83,11 @@ export function Login() {
       );
 
       loginForm.reset();
-      navigate('/dashboard');
+      if (values.user_type === 'admin') {
+        navigate('/admin/dashboard');
+      } else {
+        navigate('/dashboard');
+      }
     } catch (err: any) {
       setServerError(err?.message || 'Invalid credentials or connection error. Please try again.');
     }

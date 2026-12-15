@@ -5,6 +5,11 @@ export interface PathPrediction {
     confidence: number;
 }
 
+export interface PannRawTag {
+    tag: string;
+    score: number;
+}
+
 export interface UploadSampleResponse {
     threshold: number;
     paths: {
@@ -13,6 +18,7 @@ export interface UploadSampleResponse {
         pann: PathPrediction[];
     };
     path_errors?: Partial<Record<'dsp' | 'cnn' | 'pann', string>>;
+    pann_raw_tags?: PannRawTag[];
 }
 
 export async function uploadSample(uploadFormData: FormData): Promise<UploadSampleResponse> {

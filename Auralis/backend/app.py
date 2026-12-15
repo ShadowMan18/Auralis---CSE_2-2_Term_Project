@@ -27,7 +27,7 @@ CORS(app, resources={
     r'/*': {
         'origins': origins,   
         'methods': ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-        'allow_headers': ['Content-Type', 'Authorization'],
+        'allow_headers': ['Content-Type', 'Authorization', 'X-CSRF-TOKEN'],
         'expose_headers': ['Content-Type', 'Authorization'],
         'supports_credentials': True
     }
@@ -53,11 +53,22 @@ from auth_service.routes import auth
 # from cloud_service.routes.s3 import cloud
 # from cloud_service.routes.cloudinary import cloud       # choose the cloud provider (use aliasing if both needed)
 from processor.routes import processor
+from processor.services import processor as processor_service
+from admin_service.routes.library_routes import admin_library_bp
+from admin_service.routes.pann_routes import admin_pann_bp
 
 #=== register blueprints here ===#
 app.register_blueprint(auth.auth_bp)
 # app.register_blueprint(cloud.cloud_bp)
 app.register_blueprint(processor.processor_bp)
+app.register_blueprint(admin_library_bp)
+app.register_blueprint(admin_pann_bp)
+
+# Load AudioMatcher index and PANN MappingConfig once at app startup (skip parent reloader process)
+_is_debug = os.environ.get('DEBUG', 'false').lower() == 'true'
+_is_reloader_parent = _is_debug and os.environ.get('WERKZEUG_RUN_MAIN') != 'true'
+if os.environ.get('AURALIS_SKIP_STARTUP_LOAD', '').lower() != 'true' and not _is_reloader_parent:
+    processor_service.init_runtime_caches()
 
 @app.get('/health')
 @limiter.exempt

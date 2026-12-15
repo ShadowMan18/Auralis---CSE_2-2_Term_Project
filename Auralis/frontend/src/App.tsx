@@ -15,6 +15,7 @@ import { Logout } from './pages/auth/Logout';
 import { Home } from './pages/Home';
 import { LearnMore } from './pages/LearnMore';
 import { Dashboard } from './pages/Dashboard';
+import { AdminDashboard } from './pages/admin/AdminDashboard';
 
 export default function App() {
   return (
@@ -31,7 +32,7 @@ export default function App() {
                   <Route path='/home' element={<Home />} />
                   <Route path='/learn-more' element={<LearnMore />} />
 
-                  {/* Guest-only routes (redirects to /dashboard if logged in) */}
+                  {/* Guest-only routes (redirects to dashboard if logged in) */}
                   <Route element={<RequireGuest />}>
                     <Route path='/auth/signup' element={<Signup />} />
                     <Route path='/auth/login' element={<Login />} />
@@ -39,15 +40,17 @@ export default function App() {
 
                   {/* Protected routes (requires valid login) */}
                   <Route element={<RequireAuth />}>
-                    <Route path='/dashboard' element={<Dashboard />} />
                     <Route path='/auth/logout' element={<Logout />} />
                     <Route path='/unauthorized' element={<Unauthorized />} />
 
                     {/* Role dependent routes */}
                     <Route element={<RequireRole allowed={['admin']} />}>
+                      <Route path='/admin' element={<AdminDashboard />} />
+                      <Route path='/admin/dashboard' element={<AdminDashboard />} />
                     </Route>
 
                     <Route element={<RequireRole allowed={['client']} />}>
+                      <Route path='/dashboard' element={<Dashboard />} />
                     </Route>
                   </Route>
 
