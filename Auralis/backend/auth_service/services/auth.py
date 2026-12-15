@@ -78,10 +78,9 @@ def login(user_type, email, password):
             'user_id': result.user_id,
             'name': result.name,
             'profile_picture': result.profile_picture,
-            'token': access_token
+            'token': access_token,
+            '_refresh_token': refresh_token,
         }
-
-        set_refresh_cookies(jsonify(response), refresh_token)
 
         return response, 200
 

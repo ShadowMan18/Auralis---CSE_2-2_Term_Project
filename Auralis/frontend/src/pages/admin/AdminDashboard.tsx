@@ -1,24 +1,30 @@
-import { useState, useEffect, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { Navbar } from '@/components/layout/Navbar';
 import { ForestBackground } from '@/components/layout/ForestBackground';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { AdminOverviewTab } from '@/components/admin/AdminOverviewTab';
+import { RecordingsTab } from '@/components/admin/RecordingsTab';
+import { SpeciesTab } from '@/components/admin/SpeciesTab';
+import { PannMappingsTab } from '@/components/admin/PannMappingsTab';
+import { LibraryStatusTab } from '@/components/admin/LibraryStatusTab';
 import {
   fetchAdminUsers,
+  fetchLibraryStats,
+  fetchSpecies,
   type AdminUserData,
   type AdminStatsData,
+  type LibraryStatsResponse,
+  type SpeciesItem,
 } from '@/services/admin_api';
 import {
   ShieldCheck,
   User,
   Users,
   Mail,
-  Activity,
   CheckCircle2,
   RefreshCw,
-  LogOut,
   Eye,
   Copy,
   Check,
@@ -27,7 +33,12 @@ import {
   X,
   Search,
   Server,
-  Layers
+  Layers,
+  LayoutDashboard,
+  FileAudio,
+  Tag,
+  Sliders,
+  Cpu,
 } from 'lucide-react';
 
 // Fallback user dataset matching the actual database records in case the backend server is offline
@@ -44,12 +55,11 @@ const FALLBACK_USERS: AdminUserData[] = [
 
 export function AdminDashboard() {
   const { user } = useAuth();
-  const navigate = useNavigate();
 
   // State
   const [users, setUsers] = useState<AdminUserData[]>([]);
   const [stats, setStats] = useState<AdminStatsData>({ total_users: 0, admin_count: 0, client_count: 0 });
-  const [loading, setLoading] = useState<boolean>(true);
+  const [, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [backendConnected, setBackendConnected] = useState<boolean>(true);
 
@@ -59,15 +69,43 @@ export function AdminDashboard() {
   const [sortBy, setSortBy] = useState<'id-asc' | 'id-desc' | 'name-asc'>('id-asc');
 
   // Active Tab
-  const [activeTab, setActiveTab] = useState<'users' | 'telemetry' | 'audit'>('users');
+  const [activeTab, setActiveTab] = useState<
+    'overview' | 'recordings' | 'species' | 'pann' | 'status' | 'users' | 'telemetry' | 'audit'
+  >('recordings');
+
+  // Reference library & species state
+  const [speciesList, setSpeciesList] = useState<SpeciesItem[]>([]);
+  const [speciesLoading, setSpeciesLoading] = useState<boolean>(true);
+  const [libraryStats, setLibraryStats] = useState<LibraryStatsResponse | null>(null);
+  const [libraryStatsLoading, setLibraryStatsLoading] = useState<boolean>(true);
+  const [libraryStatsError, setLibraryStatsError] = useState<string | null>(null);
+  const [preselectedPannCategory, setPreselectedPannCategory] = useState<string | null>(null);
 
   // Selected User for Detail Modal
   const [selectedUser, setSelectedUser] = useState<AdminUserData | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
+  const loadLibraryData = useCallback(async () => {
+    setSpeciesLoading(true);
+    setLibraryStatsLoading(true);
+    setLibraryStatsError(null);
+    try {
+      const [spRes, statsRes] = await Promise.all([fetchSpecies(), fetchLibraryStats()]);
+      setSpeciesList(spRes.species);
+      setLibraryStats(statsRes);
+    } catch (err: unknown) {
+      setLibraryStatsError(err instanceof Error ? err.message : 'Failed to load library stats.');
+    } finally {
+      setSpeciesLoading(false);
+      setLibraryStatsLoading(false);
+    }
+  }, []);
+
   const loadData = async (isManualRefresh = false) => {
     if (isManualRefresh) setRefreshing(true);
     else setLoading(true);
+
+    loadLibraryData();
 
     try {
       const response = await fetchAdminUsers();
@@ -139,7 +177,7 @@ export function AdminDashboard() {
       {/* Main Top Navigation */}
       <Navbar />
 
-      <main className="relative z-10 pt-28 pb-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto flex flex-col gap-8">
+      <main className="relative z-10 pt-28 pb-20 px-4 sm:px-6 lg:px-8 max-w-[1440px] mx-auto flex flex-col gap-6">
         
         {/* Administrator Header Banner */}
         <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 sm:p-7 rounded-3xl bg-[#091f16]/90 border border-emerald-500/20 shadow-xl backdrop-blur-xl">
@@ -173,150 +211,94 @@ export function AdminDashboard() {
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               {refreshing ? 'Syncing...' : 'Sync Data'}
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigate('/auth/logout')}
-              className="rounded-full border-red-500/30 bg-red-950/20 hover:bg-red-950/40 text-red-200 text-xs flex items-center gap-1.5 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </Button>
           </div>
         </section>
 
-        {/* Informative Note: Species Detection Restricted to Clients */}
+        {/* Informative Note */}
         <div className="p-4 rounded-2xl bg-emerald-950/30 border border-emerald-500/15 flex items-start gap-3 text-xs text-emerald-200/90 backdrop-blur-md">
           <Sparkles className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
           <div className="leading-relaxed">
-            <span className="font-semibold text-emerald-300">Admin Scope &amp; Privilege Notice: </span>
-            This console is configured for platform operations, user account management, and system inspection. Bioacoustic species audio detection, field sample uploads, and ML inference are restricted to client researcher accounts.
+            <span className="font-semibold text-emerald-300">Admin Console Scope: </span>
+            Manage reference audio recordings, DSP fingerprint index, species taxonomy, PANN AudioSet label mappings, and registered user accounts. Client bioacoustic inference runs on client researcher accounts.
           </div>
         </div>
 
-        {/* Key Metrics Cards */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Total Registered Users */}
-          <div className="p-5 rounded-3xl bg-[#091f16]/90 border border-emerald-500/20 backdrop-blur-xl shadow-lg flex flex-col justify-between gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-emerald-200/70">Total Registered</span>
-              <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-400/25 flex items-center justify-center text-emerald-300">
-                <Users className="w-4 h-4" />
-              </div>
-            </div>
-            <div>
-              <div className="text-2xl sm:text-3xl font-bold font-['Space_Grotesk'] text-white">
-                {loading ? '...' : stats.total_users}
-              </div>
-              <p className="text-[11px] text-emerald-200/60 mt-1">
-                Accounts currently stored in system
-              </p>
-            </div>
-          </div>
+        {/* Structured Admin Sidebar + Content Layout */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <aside className="lg:col-span-2 bg-[#091f16]/90 border border-emerald-500/20 rounded-3xl p-3.5 shadow-xl backdrop-blur-xl flex flex-row lg:flex-col gap-1.5 overflow-x-auto">
+            {[
+              { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+              { id: 'recordings', label: `Recordings (${libraryStats?.total_recordings ?? 0})`, icon: FileAudio },
+              { id: 'species', label: `Species (${speciesList.length})`, icon: Tag },
+              { id: 'pann', label: 'PANN Mappings', icon: Sliders },
+              { id: 'status', label: 'Library Status', icon: Cpu },
+              { id: 'users', label: `User Management (${users.length})`, icon: Users },
+              { id: 'telemetry', label: 'System Health', icon: Server },
+              { id: 'audit', label: 'Audit Logs', icon: Clock },
+            ].map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id as typeof activeTab)}
+                  className={`px-3.5 py-2.5 rounded-2xl text-xs font-semibold transition-all cursor-pointer flex items-center gap-2.5 whitespace-nowrap ${
+                    isActive
+                      ? 'bg-emerald-400 text-emerald-950 shadow-md shadow-emerald-950/40'
+                      : 'text-zinc-300 hover:text-white hover:bg-emerald-900/30'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </aside>
 
-          {/* Field Researchers (Clients) */}
-          <div className="p-5 rounded-3xl bg-[#091f16]/90 border border-emerald-500/20 backdrop-blur-xl shadow-lg flex flex-col justify-between gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-emerald-200/70">Client Researchers</span>
-              <div className="w-9 h-9 rounded-xl bg-teal-500/15 border border-teal-400/25 flex items-center justify-center text-teal-300">
-                <User className="w-4 h-4" />
-              </div>
-            </div>
-            <div>
-              <div className="text-2xl sm:text-3xl font-bold font-['Space_Grotesk'] text-emerald-300">
-                {loading ? '...' : stats.client_count}
-              </div>
-              <p className="text-[11px] text-emerald-200/60 mt-1">
-                Active species detection privileges
-              </p>
-            </div>
-          </div>
+          <div className="lg:col-span-10 flex flex-col gap-6 min-w-0">
+            {activeTab === 'overview' && (
+              <AdminOverviewTab
+                stats={libraryStats}
+                loading={libraryStatsLoading}
+                error={libraryStatsError}
+                onNavigateTab={(tab) => setActiveTab(tab)}
+              />
+            )}
 
-          {/* Administrators */}
-          <div className="p-5 rounded-3xl bg-[#091f16]/90 border border-emerald-500/20 backdrop-blur-xl shadow-lg flex flex-col justify-between gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-emerald-200/70">System Administrators</span>
-              <div className="w-9 h-9 rounded-xl bg-purple-500/15 border border-purple-400/25 flex items-center justify-center text-purple-300">
-                <ShieldCheck className="w-4 h-4" />
-              </div>
-            </div>
-            <div>
-              <div className="text-2xl sm:text-3xl font-bold font-['Space_Grotesk'] text-purple-300">
-                {loading ? '...' : stats.admin_count}
-              </div>
-              <p className="text-[11px] text-purple-200/60 mt-1">
-                Full console &amp; audit privileges
-              </p>
-            </div>
-          </div>
+            {activeTab === 'recordings' && (
+              <RecordingsTab species={speciesList} onDataChanged={loadLibraryData} />
+            )}
 
-          {/* ML Pipeline Status */}
-          <div className="p-5 rounded-3xl bg-[#091f16]/90 border border-emerald-500/20 backdrop-blur-xl shadow-lg flex flex-col justify-between gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-emerald-200/70">Bioacoustic Cluster</span>
-              <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-400/25 flex items-center justify-center text-emerald-300">
-                <Activity className="w-4 h-4" />
-              </div>
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-2xl sm:text-3xl font-bold font-['Space_Grotesk'] text-white">
-                  3/3
-                </span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300">
-                  Online
-                </span>
-              </div>
-              <p className="text-[11px] text-emerald-200/60 mt-1">
-                DSP, CNN &amp; PANN models ready
-              </p>
-            </div>
-          </div>
-        </section>
+            {activeTab === 'species' && (
+              <SpeciesTab
+                species={speciesList}
+                loading={speciesLoading}
+                onRefresh={loadLibraryData}
+                onJumpToPannForCategory={(slug) => {
+                  setPreselectedPannCategory(slug);
+                  setActiveTab('pann');
+                }}
+              />
+            )}
 
-        {/* Dashboard Sections Navigation Tabs */}
-        <div className="flex items-center gap-2 border-b border-emerald-500/15 pb-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('users')}
-            className={`px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold transition-all cursor-pointer flex items-center gap-2 ${
-              activeTab === 'users'
-                ? 'bg-emerald-400 text-emerald-950 shadow-md shadow-emerald-950/40'
-                : 'text-zinc-300 hover:text-white hover:bg-emerald-900/30'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            User Management ({users.length})
-          </button>
+            {activeTab === 'pann' && (
+              <PannMappingsTab
+                species={speciesList}
+                preselectedCategory={preselectedPannCategory}
+                onChanged={loadLibraryData}
+              />
+            )}
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('telemetry')}
-            className={`px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold transition-all cursor-pointer flex items-center gap-2 ${
-              activeTab === 'telemetry'
-                ? 'bg-emerald-400 text-emerald-950 shadow-md shadow-emerald-950/40'
-                : 'text-zinc-300 hover:text-white hover:bg-emerald-900/30'
-            }`}
-          >
-            <Server className="w-4 h-4" />
-            System Health &amp; Telemetry
-          </button>
+            {activeTab === 'status' && (
+              <LibraryStatusTab
+                stats={libraryStats}
+                loading={libraryStatsLoading}
+                onRefresh={loadLibraryData}
+              />
+            )}
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('audit')}
-            className={`px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold transition-all cursor-pointer flex items-center gap-2 ${
-              activeTab === 'audit'
-                ? 'bg-emerald-400 text-emerald-950 shadow-md shadow-emerald-950/40'
-                : 'text-zinc-300 hover:text-white hover:bg-emerald-900/30'
-            }`}
-          >
-            <Clock className="w-4 h-4" />
-            Audit Logs
-          </button>
-        </div>
-
-        {/* TAB 1: User Management Directory */}
+        {/* TAB: User Management Directory */}
         {activeTab === 'users' && (
           <section className="bg-[#091f16]/90 border border-emerald-500/20 rounded-3xl p-6 sm:p-7 shadow-xl backdrop-blur-xl flex flex-col gap-6">
             
@@ -597,7 +579,7 @@ export function AdminDashboard() {
                   SQLAlchemy ORM with connection pooling, Alembic migration versioning, and scoped session transactions.
                 </p>
                 <div className="pt-2 border-t border-emerald-500/10 text-[11px] font-mono text-emerald-300/80 flex justify-between">
-                  <span>Tables: User, Demo</span>
+                  <span>Tables: User, Species, Recordings, PANN</span>
                   <span>Pool: Pre-ping Enabled</span>
                 </div>
               </div>
@@ -680,6 +662,8 @@ export function AdminDashboard() {
           </section>
         )}
 
+          </div>
+        </div>
       </main>
 
       {/* USER DETAIL INSPECTION MODAL */}

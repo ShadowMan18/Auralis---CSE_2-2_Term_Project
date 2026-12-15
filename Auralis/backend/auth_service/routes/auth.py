@@ -1,7 +1,13 @@
 from flask import Blueprint, jsonify, request
 import logging
 import sys
-from flask_jwt_extended import jwt_required, get_jwt_identity, create_access_token, unset_jwt_cookies
+from flask_jwt_extended import (
+    jwt_required,
+    get_jwt_identity,
+    create_access_token,
+    set_refresh_cookies,
+    unset_jwt_cookies,
+)
 from auth_service.services import auth
 from auth_service.validation_schema import SignupSchema, LoginSchema
 from pydantic import ValidationError
@@ -57,8 +63,11 @@ def login_route():
         return jsonify({'error': 'Validation failed', 'details': errors}), 400
 
     result, status = auth.login(user.user_type, user.email, user.password)
-
-    return jsonify(result), status
+    refresh_token = result.pop('_refresh_token', None) if isinstance(result, dict) else None
+    resp = jsonify(result)
+    if status == 200 and refresh_token:
+        set_refresh_cookies(resp, refresh_token)
+    return resp, status
 
 
 ### logout_route ###
@@ -72,10 +81,11 @@ def logout_route():
 
 ### refresh_route ###
 @auth_bp.post('/api/auth/refresh')
+@jwt_required(refresh=True)
 def refresh_route():
     identity = get_jwt_identity()
-    access_token = create_access_token(identity = identity)
-    
+    access_token = create_access_token(identity=identity)
+
     return jsonify({'token': access_token}), 200
 
 

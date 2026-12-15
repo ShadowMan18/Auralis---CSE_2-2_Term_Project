@@ -16,8 +16,10 @@ class AudioMatcher:
  
     def __init__(self, **fingerprint_kwargs):
         self.fingerprint_kwargs = fingerprint_kwargs
-        self.reference_index = {}       
-        self.reference_hash_counts = {} 
+        self.reference_index = {}
+        self.reference_hash_counts = {}
+        self.recording_species = {}
+        self.recording_refs = {}
 
  
     def extract_keypoints(
@@ -294,6 +296,108 @@ class AudioMatcher:
             if not self.reference_index[h]:
                 del self.reference_index[h]
         self.reference_hash_counts.pop(ref_id, None)
+
+    def add_recording_hashes(self, recording_id: int, species_slug: str, variant_fingerprints: dict):
+        """Insert precomputed (hash, anchor_time) lists for one recording into the live index."""
+        rec_id = int(recording_id)
+        self.remove_recording(rec_id)
+        self.recording_species[rec_id] = species_slug
+        refs = self.recording_refs.setdefault(rec_id, set())
+
+        for variant_label, fp_list in variant_fingerprints.items():
+            ref_id = (rec_id, variant_label)
+            refs.add(ref_id)
+            for h, anchor_time in fp_list:
+                self.reference_index.setdefault(int(h), []).append((ref_id, int(anchor_time)))
+            self.reference_hash_counts[ref_id] = len(fp_list)
+
+    def remove_recording(self, recording_id: int):
+        """Remove all variants/hashes for a recording_id from the live index."""
+        rec_id = int(recording_id)
+        ref_ids = set(self.recording_refs.pop(rec_id, set()))
+        for rid in list(self.reference_hash_counts.keys()):
+            if rid == rec_id or (isinstance(rid, tuple) and len(rid) >= 1 and rid[0] == rec_id):
+                ref_ids.add(rid)
+        self.recording_species.pop(rec_id, None)
+
+        if not ref_ids:
+            return
+
+        for h in list(self.reference_index.keys()):
+            entries = [
+                (rid, t) for rid, t in self.reference_index[h] if rid not in ref_ids
+            ]
+            if entries:
+                self.reference_index[h] = entries
+            else:
+                del self.reference_index[h]
+
+        for rid in ref_ids:
+            self.reference_hash_counts.pop(rid, None)
+
+    def update_recording_species(self, recording_id: int, species_slug: str):
+        """Update the recording -> species mapping in-place without re-fingerprinting."""
+        rec_id = int(recording_id)
+        if rec_id in self.recording_species or rec_id in self.recording_refs:
+            self.recording_species[rec_id] = species_slug
+
+    def load_from_db(self, conn, itersize: int = 50000):
+        """Stream all fingerprints and recording->species mappings from DB into memory.
+
+        Uses a server-side cursor (itersize=50,000 by default) on Postgres so
+        large fingerprint tables do not get buffered all at once by the driver.
+        """
+        self.reference_index = {}
+        self.reference_hash_counts = {}
+        self.recording_species = {}
+        self.recording_refs = {}
+
+        # Load recording_id -> species_slug lookup
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "SELECT r.id, s.slug FROM recordings r JOIN species s ON s.id = r.species_id"
+            )
+            for rec_id, slug in cur.fetchall():
+                self.recording_species[int(rec_id)] = slug
+        finally:
+            cur.close()
+
+        # Stream fingerprints using a server-side cursor when supported (psycopg)
+        fp_query = "SELECT recording_id, variant_label, hash, anchor_time FROM fingerprints"
+        try:
+            stream_cur = conn.cursor(name="auralis_fp_stream")
+            stream_cur.itersize = itersize
+            use_server_cursor = True
+        except TypeError:
+            # Fallback for drivers without named server-side cursors (e.g. sqlite3 in tests)
+            stream_cur = conn.cursor()
+            use_server_cursor = False
+
+        try:
+            stream_cur.execute(fp_query)
+            if use_server_cursor:
+                for rec_id, variant_label, h, anchor_time in stream_cur:
+                    rec_int = int(rec_id)
+                    ref_id = (rec_int, variant_label)
+                    self.reference_index.setdefault(int(h), []).append((ref_id, int(anchor_time)))
+                    self.reference_hash_counts[ref_id] = self.reference_hash_counts.get(ref_id, 0) + 1
+                    self.recording_refs.setdefault(rec_int, set()).add(ref_id)
+            else:
+                while True:
+                    rows = stream_cur.fetchmany(itersize)
+                    if not rows:
+                        break
+                    for rec_id, variant_label, h, anchor_time in rows:
+                        rec_int = int(rec_id)
+                        ref_id = (rec_int, variant_label)
+                        self.reference_index.setdefault(int(h), []).append((ref_id, int(anchor_time)))
+                        self.reference_hash_counts[ref_id] = self.reference_hash_counts.get(ref_id, 0) + 1
+                        self.recording_refs.setdefault(rec_int, set()).add(ref_id)
+        finally:
+            stream_cur.close()
+
+        return self
  
 
     def match_and_score(self, query_fingerprint, min_raw_count=1):
@@ -381,8 +485,27 @@ class AudioMatcher:
                 collapsed[base] = info
         return collapsed
 
+    def collapse_species_scores(self, results, variant_separator="::"):
+        """Collapse per-reference/variant scores to one best score per species."""
+        collapsed = {}
+        for ref_id, info in results.items():
+            if isinstance(ref_id, tuple) and len(ref_id) >= 1:
+                species = self.recording_species.get(ref_id[0])
+            elif isinstance(ref_id, int):
+                species = self.recording_species.get(ref_id)
+            else:
+                species = self.recording_species.get(ref_id)
+                if species is None and isinstance(ref_id, str):
+                    stem = ref_id.split(variant_separator, 1)[0]
+                    species = stem.rsplit("_", 1)[0] if "_" in stem else stem
+            if not species:
+                continue
+            if species not in collapsed or info["score"] > collapsed[species]["score"]:
+                collapsed[species] = info
+        return collapsed
+
     def detect(self, query_spectrogram, min_raw_count=1, threshold=0.0, top_k=None,
-               variant_separator=None, **extract_kwargs):
+               variant_separator=None, collapse_species=False, **extract_kwargs):
         """
         Full pipeline in one call: extract keypoints -> fingerprint ->
         match against the internal reference index -> rank.
@@ -404,7 +527,9 @@ class AudioMatcher:
         keypoints = self.extract_keypoints(query_spectrogram, **extract_kwargs)
         fingerprint = self.build_fingerprint(keypoints, **self.fingerprint_kwargs)
         results = self.match_and_score(fingerprint, min_raw_count=min_raw_count)
-        if variant_separator is not None:
+        if collapse_species:
+            results = self.collapse_species_scores(results)
+        elif variant_separator is not None:
             results = self.collapse_variant_scores(results, variant_separator)
         return self.rank_matches(results, threshold=threshold, top_k=top_k)
  

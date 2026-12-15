@@ -43,22 +43,31 @@ import logging
 import os
 import tempfile
 import threading
+import time
 from io import BytesIO
 from pathlib import Path
 
 import librosa
 import numpy as np
 
+from database.db import get_db_connection, get_raw_db_connection, run_with_db_retry
+from database.models import FingerprintConfig, LibraryVersion, PannMappingVersion
 from processor.audio_processing.audio_processing import AudioPreprocessor
-from processor.audio_processing.bandpass import apply_bandpass
-from processor.audio_processing.stft import stft, to_log_frequency_spectrogram
 from processor.audio_processing.audio_matcher import AudioMatcher
 from processor.audio_processing import pipeline_config as cfg
 from processor.audio_processing import ml_config as ml_cfg
 from processor.audio_processing import pann_config as pann_cfg
 from processor.audio_processing.pann_label_mapping import (
     MAPPED_ANIMAL_CATEGORIES,
+    MappingConfig,
+    default_mapping_config,
+    load_mapping_config_from_db,
     map_pann_scores,
+)
+from processor.audio_processing.reference_pipeline import (
+    augmented_waveforms,
+    compute_log_spectrogram,
+    current_fingerprint_config_dict,
 )
 from processor.audio_processing.resample import Resample
 
@@ -137,114 +146,225 @@ class _ReplayableUpload:
         destination.write(self._payload)
 
 
-def _augmented_waveforms(waveform, sample_rate, species_id="?"):
-    """Same augmentation grid as build_reference_library.py -- see that
-    file's docstring for why references get several pitch/tempo variants
-    instead of one. Duplicated here (rather than imported) only because
-    this module can't cleanly import a sibling top-level script; if you
-    promote build_reference_library.py's version to a shared module,
-    replace this copy with an import from there instead."""
-    for n_steps in cfg.PITCH_AUGMENT_STEPS:
-        for rate in cfg.TEMPO_AUGMENT_RATES:
-            if n_steps == 0.0 and rate == 1.0:
-                yield "orig", waveform.astype("float32")
-                continue
-            try:
-                y = waveform
-                label = "orig"
-                if n_steps != 0.0:
-                    try:
-                        y = librosa.effects.pitch_shift(y=y, sr=sample_rate, n_steps=n_steps)
-                    except TypeError:
-                        y = librosa.effects.pitch_shift(y, sample_rate, n_steps)
-                    label = f"pitch{n_steps:+.0f}"
-                if rate != 1.0:
-                    try:
-                        y = librosa.effects.time_stretch(y=y, rate=rate)
-                    except TypeError:
-                        y = librosa.effects.time_stretch(y, rate)
-                    label = f"{label}_rate{rate:.2f}"
-                yield label, y.astype("float32")
-            except Exception as exc:
-                logger.warning(
-                    "'%s': skipping augmentation variant (pitch=%+.1f, rate=%.2f) -- "
-                    "clip likely too short for this stretch factor: %s",
-                    species_id, n_steps, rate, exc,
-                )
+_augmented_waveforms = augmented_waveforms
 
 
-# --- Reference library: build once from the references folder, reuse -----
+# --- Reference library: loaded from Neon Postgres, synced by library_version --
+
+VERSION_CHECK_INTERVAL_SECONDS = float(os.environ.get("AURALIS_VERSION_CHECK_INTERVAL_S", "3.0"))
 
 _matcher = None
+_matcher_lock = threading.RLock()
+_loaded_library_version = None
+_last_library_check_ts = 0.0
+
+_pann_mapping_config: MappingConfig | None = None
+_pann_mapping_lock = threading.RLock()
+_loaded_pann_version = None
+_last_pann_check_ts = 0.0
 
 
 def _compute_log_spectrogram(waveform, sample_rate):
-    filtered = apply_bandpass(waveform, sample_rate, **BANDPASS_PARAMS)
-    spectrogram_complex, freqs, _times = stft(filtered, sample_rate, **STFT_PARAMS)
-    log_spectrogram, _log_freqs = to_log_frequency_spectrogram(
-        spectrogram_complex, freqs, **LOG_FREQ_PARAMS
+    return compute_log_spectrogram(waveform, sample_rate)
+
+
+def _check_fingerprint_config_on_startup(db) -> None:
+    row = db.get(FingerprintConfig, 1)
+    if row is None:
+        return
+    current = current_fingerprint_config_dict()
+    if row.config_json != current:
+        logger.error(
+            "Fingerprint configuration mismatch at startup: stored DB hashes (version=%s) "
+            "do not match current pipeline_config.py settings. Run 'rebuild fingerprints' "
+            "from the Admin Console or scripts/rebuild_fingerprints.py.",
+            row.version,
+        )
+        raise RuntimeError(
+            "Stored fingerprint_config does not match current pipeline_config.py settings."
+        )
+
+
+def reload_matcher_from_db():
+    """Load AudioMatcher index fresh from Neon Postgres (server-side cursor)."""
+    global _matcher, _loaded_library_version, _last_library_check_ts
+
+    def _fetch_meta():
+        with get_db_connection() as db:
+            _check_fingerprint_config_on_startup(db)
+            ver_row = db.get(LibraryVersion, 1)
+            return int(ver_row.version) if ver_row is not None else 0
+
+    db_version = run_with_db_retry(_fetch_meta)
+
+    fresh = AudioMatcher(**MATCHER_PARAMS)
+    with get_raw_db_connection() as raw_conn:
+        fresh.load_from_db(raw_conn)
+
+    with _matcher_lock:
+        _matcher = fresh
+        _loaded_library_version = db_version
+        _last_library_check_ts = time.monotonic()
+
+    n_species = len(set(fresh.recording_species.values()))
+    logger.info(
+        "Loaded AudioMatcher from DB (library_version=%d): %d species, %d recordings, %d variant entries",
+        db_version, n_species, len(fresh.recording_species), len(fresh.reference_hash_counts),
     )
-    return log_spectrogram
-
-
-def _build_matcher_from_references():
-    references_dir = Path(REFERENCES_DIR)
-    if not references_dir.exists():
-        raise FileNotFoundError(f"References folder not found: {references_dir}")
-
-    reference_files = sorted(
-        p for p in references_dir.iterdir()
-        if p.is_file() and p.suffix.lower() in ALLOWED_EXTENSIONS
-    )
-    if not reference_files:
-        raise FileNotFoundError(f"No reference audio files found in {references_dir}")
-
-    preprocessor = AudioPreprocessor()
-    matcher = AudioMatcher(**MATCHER_PARAMS)
-    sample_rate = REFERENCE_SPEC.target_sample_rate
-
-    for path in reference_files:
-        species_id = path.stem  # "cat.mp3" -> "cat"
-        with open(path, "rb") as file_obj:
-            windows = preprocessor.process(file_obj, REFERENCE_SPEC)
-        base_waveform = windows[0]  # target_duration=None -> exactly one, whole-clip window
-
-        n_variants = 0
-        for label, waveform in _augmented_waveforms(base_waveform, sample_rate, species_id):
-            spectrogram = _compute_log_spectrogram(waveform, sample_rate)
-            variant_ref_id = f"{species_id}{cfg.VARIANT_SEPARATOR}{label}"
-            matcher.add_reference(variant_ref_id, spectrogram, **EXTRACT_PARAMS)
-            n_variants += 1
-            if matcher.reference_hash_counts.get(variant_ref_id, 0) == 0:
-                logger.warning(
-                    "'%s' produced ZERO fingerprint hashes -- likely too quiet/short "
-                    "for the current extract_keypoints settings.", variant_ref_id
-                )
-        logger.info("Added reference '%s' from %s (%d variants)", species_id, path.name, n_variants)
-
-    return matcher
+    return fresh
 
 
 def _get_matcher():
-    """Lazily build the AudioMatcher from the references folder, once per
-    process. Rebuilding on every request would be far too slow -- this
-    caches the result in-memory after the first call.
+    """Return the in-memory AudioMatcher, reloading if library_version changed."""
+    global _last_library_check_ts
+    with _matcher_lock:
+        current_matcher = _matcher
+        loaded_ver = _loaded_library_version
+        last_check = _last_library_check_ts
 
-    IMPORTANT: this is a module-level global built once per process. If
-    your server was already running when you deployed these changes, it
-    is STILL using the matcher it built at startup -- restart the
-    process (don't just reload/save) to pick up the new pipeline.
-    """
-    global _matcher
-    if _matcher is None:
-        logger.info("Building reference library from %s", REFERENCES_DIR)
-        _matcher = _build_matcher_from_references()
-        n_species = len({rid.split(cfg.VARIANT_SEPARATOR)[0] for rid in _matcher.reference_hash_counts})
-        logger.info(
-            "Reference library built: %d species (%d variant entries)",
-            n_species, len(_matcher.reference_hash_counts),
+    if current_matcher is None:
+        return reload_matcher_from_db()
+
+    now = time.monotonic()
+    if now - last_check >= VERSION_CHECK_INTERVAL_SECONDS:
+        try:
+            with get_db_connection() as db:
+                ver_row = db.get(LibraryVersion, 1)
+                db_ver = int(ver_row.version) if ver_row is not None else 0
+            with _matcher_lock:
+                _last_library_check_ts = time.monotonic()
+            if db_ver != loaded_ver:
+                logger.info(
+                    "Detected library_version change (%s -> %s); reloading AudioMatcher from DB.",
+                    loaded_ver, db_ver,
+                )
+                return reload_matcher_from_db()
+        except Exception as exc:
+            logger.warning("Throttled library_version check failed (using cached index): %s", exc)
+
+    return current_matcher
+
+
+def _sync_loaded_library_version():
+    global _loaded_library_version, _last_library_check_ts
+    try:
+        with get_db_connection() as db:
+            ver_row = db.get(LibraryVersion, 1)
+            db_ver = int(ver_row.version) if ver_row is not None else 0
+        with _matcher_lock:
+            _loaded_library_version = db_ver
+            _last_library_check_ts = time.monotonic()
+    except Exception:
+        pass
+
+
+def add_recording_to_live_matcher(recording_id: int, species_slug: str, variant_fingerprints: dict):
+    with _matcher_lock:
+        if _matcher is not None:
+            _matcher.add_recording_hashes(recording_id, species_slug, variant_fingerprints)
+    _sync_loaded_library_version()
+
+
+def remove_recording_from_live_matcher(recording_id: int):
+    with _matcher_lock:
+        if _matcher is not None:
+            _matcher.remove_recording(recording_id)
+    _sync_loaded_library_version()
+
+
+def update_recording_species_in_live_matcher(recording_id: int, species_slug: str):
+    with _matcher_lock:
+        if _matcher is not None:
+            _matcher.update_recording_species(recording_id, species_slug)
+    _sync_loaded_library_version()
+
+
+def get_live_matcher_status() -> dict:
+    with _matcher_lock:
+        if _matcher is None:
+            return {
+                "loaded": False,
+                "library_version": _loaded_library_version,
+                "recording_count": 0,
+                "variant_entries": 0,
+                "hash_buckets": 0,
+            }
+        return {
+            "loaded": True,
+            "library_version": _loaded_library_version,
+            "recording_count": len(_matcher.recording_species),
+            "variant_entries": len(_matcher.reference_hash_counts),
+            "hash_buckets": len(_matcher.reference_index),
+        }
+
+
+def reload_pann_config_from_db() -> MappingConfig:
+    """Load MappingConfig from DB, falling back to module defaults on empty/error."""
+    global _pann_mapping_config, _loaded_pann_version, _last_pann_check_ts
+    cfg_obj = None
+    try:
+        def _load():
+            with get_db_connection() as db:
+                return load_mapping_config_from_db(db)
+
+        cfg_obj = run_with_db_retry(_load)
+        if cfg_obj is None:
+            logger.warning(
+                "PANN mapping tables are empty; falling back to pann_label_mapping.py defaults."
+            )
+            cfg_obj = default_mapping_config()
+    except Exception as exc:
+        logger.warning(
+            "Could not load PANN mapping from DB (%s); falling back to pann_label_mapping.py defaults.",
+            exc,
         )
-    return _matcher
+        cfg_obj = default_mapping_config()
+
+    with _pann_mapping_lock:
+        _pann_mapping_config = cfg_obj
+        _loaded_pann_version = cfg_obj.version
+        _last_pann_check_ts = time.monotonic()
+    return cfg_obj
+
+
+def get_pann_config() -> MappingConfig:
+    """Return cached PANN MappingConfig, reloading atomically when version changes."""
+    global _last_pann_check_ts
+    with _pann_mapping_lock:
+        current_cfg = _pann_mapping_config
+        loaded_ver = _loaded_pann_version
+        last_check = _last_pann_check_ts
+
+    if current_cfg is None:
+        return reload_pann_config_from_db()
+
+    now = time.monotonic()
+    if now - last_check >= VERSION_CHECK_INTERVAL_SECONDS:
+        try:
+            with get_db_connection() as db:
+                ver_row = db.get(PannMappingVersion, 1)
+                db_ver = int(ver_row.version) if ver_row is not None else 0
+            with _pann_mapping_lock:
+                _last_pann_check_ts = time.monotonic()
+            if db_ver != loaded_ver:
+                logger.info(
+                    "Detected pann_mapping_version change (%s -> %s); reloading PANN config.",
+                    loaded_ver, db_ver,
+                )
+                return reload_pann_config_from_db()
+        except Exception as exc:
+            logger.warning("Throttled pann_mapping_version check failed (keeping current config): %s", exc)
+
+    return current_cfg
+
+
+def init_runtime_caches():
+    """Initialize DB-backed matcher and PANN MappingConfig once at app startup."""
+    reload_pann_config_from_db()
+    try:
+        reload_matcher_from_db()
+    except Exception as exc:
+        logger.warning("Initial AudioMatcher load deferred/failed at startup: %s", exc)
 
 
 def _detect_in_windows(matcher, windows, sample_rate):
@@ -253,12 +373,13 @@ def _detect_in_windows(matcher, windows, sample_rate):
     best_scores = {}
     for window in windows:
         spectrogram = _compute_log_spectrogram(window, sample_rate)
-        detections = matcher.detect(
-            spectrogram,
-            min_raw_count=cfg.MIN_RAW_MATCH_COUNT,
-            variant_separator=cfg.VARIANT_SEPARATOR,
-            **EXTRACT_PARAMS,
-        )
+        with _matcher_lock:
+            detections = matcher.detect(
+                spectrogram,
+                min_raw_count=cfg.MIN_RAW_MATCH_COUNT,
+                collapse_species=True,
+                **EXTRACT_PARAMS,
+            )
         for species, info in detections:
             if species not in best_scores or info["score"] > best_scores[species]:
                 best_scores[species] = info["score"]
@@ -294,8 +415,11 @@ def process_sample(sample):
 
     try:
         matcher = _get_matcher()
-    except FileNotFoundError as exc:
+    except Exception as exc:
         logger.error("Reference library unavailable: %s", exc)
+        return {"error": "Detection service is not ready (reference library unavailable)."}, 503
+
+    if not matcher.reference_hash_counts:
         return {"error": "Detection service is not ready (no reference audio found)."}, 503
 
     try:
@@ -305,25 +429,12 @@ def process_sample(sample):
         preprocessor = AudioPreprocessor()
         windows = preprocessor.process(sample, QUERY_SPEC)
 
-        best_scores = _detect_in_windows(matcher, windows, QUERY_SPEC.target_sample_rate)
-        logger.info("Raw scores (pre-threshold) for '%s': %s", sample.filename, best_scores)
+        species_scores = _detect_in_windows(matcher, windows, QUERY_SPEC.target_sample_rate)
+        logger.info("Raw scores (pre-threshold) for '%s': %s", sample.filename, species_scores)
 
     except Exception:
         logger.exception("Failed to process uploaded sample '%s'", sample.filename)
         return {"error": "Failed to process the uploaded audio file."}, 422
-
-    # The reference library contains multiple recordings per animal
-    # (cat_001, cat_002, ...), each with several augmentation variants.
-    # Collapse those exemplars to the animal class for the API. Keep the
-    # strongest exemplar score: each recording is a separate call/template,
-    # so averaging would penalize a valid call that resembles only one of
-    # the available references. This remains a fingerprint similarity score,
-    # not a calibrated probability.
-    species_scores = {}
-    for reference_id, score in best_scores.items():
-        species = reference_id.split("_", 1)[0]
-        if species not in species_scores or score > species_scores[species]:
-            species_scores[species] = score
 
     detected = [
         (species, score) for species, score in species_scores.items()
@@ -333,7 +444,7 @@ def process_sample(sample):
 
     logger.info(
         "Processed '%s': %d species above threshold (of %d candidates)",
-        sample.filename, len(detected), len(best_scores),
+        sample.filename, len(detected), len(species_scores),
     )
 
     return {
@@ -649,7 +760,9 @@ def process_pann_sample(sample, top_k=None):
         probs = _pann_window_probs(tagger, waveform)
         raw_scores = _aggregate_pann_scores(probs, tagger.labels)
         best_scores = map_pann_scores(
-            raw_scores, min_confidence=pann_cfg.MIN_CONFIDENCE
+            raw_scores,
+            min_confidence=pann_cfg.MIN_CONFIDENCE,
+            config=get_pann_config(),
         )
         logger.info(
             "Mapped PANN scores (pre-threshold, %d windows) for '%s': %s",
@@ -664,10 +777,16 @@ def process_pann_sample(sample, top_k=None):
         ((label, score) for label, score in best_scores.items() if score >= pann_cfg.MIN_CONFIDENCE),
         key=lambda pair: pair[1], reverse=True,
     )[:top_k]
+    raw_top = [
+        {"tag": label, "score": round(float(score), 6)}
+        for label, score in sorted(raw_scores.items(), key=lambda kv: -kv[1])[:8]
+        if score >= 0.05
+    ]
     predictions = [{"species": label, "confidence": round(score, 6)} for label, score in detected]
     return {
         "decision": predictions[0]["species"] if predictions else None,
         "predictions": predictions,
+        "raw_tags": raw_top,
         # Same flat lists as the DSP/CNN paths, for the existing frontend --
         # but see the docstring above: these are generic AudioSet tags.
         "species": [item["species"] for item in predictions],
@@ -762,6 +881,7 @@ def process_ensemble_sample(sample):
     }
     paths = {name: [] for name in calls}
     path_errors = {}
+    pann_raw_tags = []
     successful_paths = 0
 
     for name, run_path in calls.items():
@@ -776,6 +896,8 @@ def process_ensemble_sample(sample):
             continue
 
         successful_paths += 1
+        if name == "pann":
+            pann_raw_tags = result.get("raw_tags", [])
         raw_predictions = (
             _flat_scores_to_predictions(result)
             if name == "dsp"
@@ -783,7 +905,7 @@ def process_ensemble_sample(sample):
         )
         # PANN is multi-label AudioSet tagging. Only labels explicitly mapped
         # to Auralis animal categories can be combined with DSP/CNN classes.
-        allowed_species = MAPPED_ANIMAL_CATEGORIES if name == "pann" else None
+        allowed_species = get_pann_config().animal_categories if name == "pann" else None
         paths[name] = _threshold_predictions(raw_predictions, allowed_species)
 
     if successful_paths == 0:
@@ -791,11 +913,13 @@ def process_ensemble_sample(sample):
             "error": "None of the detection paths is currently available.",
             "paths": paths,
             "path_errors": path_errors,
+            "pann_raw_tags": pann_raw_tags,
             "threshold": ENSEMBLE_CONFIDENCE_THRESHOLD,
         }, 503
 
     return {
         "paths": paths,
         "path_errors": path_errors,
+        "pann_raw_tags": pann_raw_tags,
         "threshold": ENSEMBLE_CONFIDENCE_THRESHOLD,
     }, 200
